@@ -1,0 +1,39 @@
+# Config do gitleaks (https://github.com/gitleaks/gitleaks).
+#
+# Estende as regras padrao e so acrescenta allowlist de *caminhos*: nada aqui
+# desliga regra de deteccao. O objetivo e que o scan no repo inteiro nao
+# devolva os falsos positivos de terceiros e de estado, senao ninguem roda.
+#
+#   gitleaks git --redact --log-opts="--all" -c .gitleaks.toml   # historico
+#   gitleaks dir --redact -c .gitleaks.toml                      # working tree
+#
+# Requer gitleaks >= 8.25 (sintaxe `[[allowlists]]`). O pacote do Ubuntu 24.04
+# traz 8.16, que nao entende este arquivo: use o binario do release ou
+# `docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1`.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Terceiros, estado e caches: nao e codigo do repositorio"
+# Nao ha segredo de terceiro escondido aqui: no 8.30.1 a varredura do `.venv`
+# ja sai limpa (o 8.16 do Ubuntu acusava generic-api-key em fixtures do numpy e
+# aws-access-token na PIL). A lista serve para o scan ser rapido, nao varrer
+# 30 MB de base local e continuar correto se uma regra nova voltar a casar.
+paths = [
+  '''(^|/)\.venv/''',      # dependencias instaladas
+  '''(^|/)__pycache__/''', # bytecode: mesma FP do fonte, sem valor de revisao
+  '''(^|/)\.mpl/''',       # cache de fontes do matplotlib (data/analista/.mpl)
+  '''(^|/)data/''',        # estado local: analista.db, lembretes.json, logs
+  '''(^|/)\.state/''',     # o mesmo caminho, dentro do container
+]
+
+[[allowlists]]
+# Segredos locais intencionais (gitignored). Sem isto o scan local tem sempre
+# 3 achados esperados e o sinal se perde no ruido. O que garante que eles nao
+# entram no git e a guarda do job `secret-scan` (`git ls-files .secrets`), que
+# e determinista -- nao depende de entropia nem de regex de provider.
+description = "Segredos locais de desenvolvimento (.secrets/*.env, fora do git)"
+paths = [
+  '''(^|/)\.secrets/.*\.env$''',
+]

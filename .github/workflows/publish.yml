@@ -16,7 +16,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  secret-scan:
+    # `ci.yml` ignora a main (`branches-ignore: [main]`), entao a varredura de
+    # segredos precisa rodar aqui tambem. O build so comeca se ela passar.
+    uses: ./.github/workflows/secret-scan.yml
+
   build-push:
+    needs: secret-scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

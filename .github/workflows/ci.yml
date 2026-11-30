@@ -11,6 +11,11 @@ permissions:
   contents: read
 
 jobs:
+  secret-scan:
+    # Varredura de segredos (historico + arvore de trabalho + guarda do
+    # .secrets). Roda tambem no `publish`, porque `ci` nao cobre a main.
+    uses: ./.github/workflows/secret-scan.yml
+
   smoke:
     runs-on: ubuntu-latest
     steps:

@@ -139,8 +139,9 @@ analista/                        analyst agent + offline ingestion
 .secrets/<agent>/telegram.env    one bot/token per agent
 data/<agent>/                    state: lembretes.json, bot.log, bot.pid
 data/analista/                   analista.db (offline) + graficos/ + export/ (gitignored)
+.gitleaks.toml                   path allowlists for the secret scan
 docker-compose.prod.yml          VPS deploy: GHCR image, no build
-.github/workflows/               ci, publish (GHCR), deploy (SSH), retention
+.github/workflows/               ci, secret-scan, publish (GHCR), deploy (SSH), retention
 ```
 
 `common/config.py` loads `.secrets/openrouter.env` at import and
@@ -212,6 +213,12 @@ record right before sending.
 
 ## Data model — analista (`data/analista/analista.db`)
 
+The base comes from the public Kaggle dataset
+[`joaovitorduraes/relatorios-vendas-e-consolidado`](https://www.kaggle.com/datasets/joaovitorduraes/relatorios-vendas-e-consolidado),
+so the totals below are public and reproducible (`relatorio_final.csv`) — there
+is no client confidentiality to protect here, only the local `analista.db`,
+which is gitignored.
+
 Canonical columns (CSV aliases in parentheses): `data` (`data_venda`),
 `id_origem` (`Id`, part of the PK with `equipe`), `equipe`, `vendedor`,
 `categoria` (`categoria_servico`), `servico` (`produto`/`descricao`),
@@ -281,6 +288,28 @@ O gabarito da base atual: **117.085 linhas**, receita `1.014.928.594,05`, custo
 `710.521.008,72`, periodo `2022-05-30 .. 2025-05-29`. Se a ingestao imprimir
 outro total, a base ou o parser mudou.
 
+Secret scan: `secret-scan.yml` is a reusable workflow called by `ci` (branches
+and PRs) and by `publish` (main — `ci.yml` ignores it via
+`branches-ignore: [main]`), so a secret pushed straight to `main` is still
+scanned. It runs gitleaks on the full history and on the working tree with
+`--redact` (the Actions log of this public repo is public — without it the scan
+itself would print the secret), then asserts `git ls-files .secrets` only lists
+`*.example`.
+
+```bash
+# o pacote gitleaks do Ubuntu 24.04 e 8.16 e nao entende `[[allowlists]]`;
+# use o binario do release ou a imagem (>= 8.25).
+docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
+  git --redact --log-opts="--all" -c /repo/.gitleaks.toml
+docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
+  dir --redact -c /repo/.gitleaks.toml /repo
+```
+
+`.gitleaks.toml` adds *path* allowlists only (`.venv/`, `data/`, `.state/`,
+`__pycache__/`, `.mpl/`, `.secrets/*.env`); no detection rule is disabled. The
+`.secrets/*.env` entry exists so a local scan has no expected findings — the
+`git ls-files .secrets` guard is what covers that case deterministically.
+
 ## Notes
 
 - `.gitignore` excludes `data/`, `.venv/`, `.secrets/*` (only `*.example` kept),
@@ -293,3 +322,7 @@ outro total, a base ou o parser mudou.
   the runner and overwrites the VPS copy every run, so editing those files on
   the VPS does not persist. Rotate with `gh secret set` + `gh workflow run
   deploy.yml` (see README, "Rotacao de chave").
+- Secret scanning: GitHub push protection is enabled on the repo, and the
+  `secret-scan` job runs gitleaks on every push and PR. `--redact` is not
+  optional — the Actions log is public. `.secrets/analista` was `755` (the
+  other secret dirs are `700`); keep them at `700` with `*.env` at `600`.

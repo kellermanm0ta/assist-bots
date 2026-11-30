@@ -122,6 +122,10 @@ receita 1.014.928.594,05 | custo 710.521.008,72 | margem 304.407.585,33 (29.99%)
 db: .../data/analista/analista.db (31.1 MB)
 ```
 
+Base publica: dataset
+[`joaovitorduraes/relatorios-vendas-e-consolidado`](https://www.kaggle.com/datasets/joaovitorduraes/relatorios-vendas-e-consolidado)
+do Kaggle. Os totais acima sao reproduziveis a partir dele (`relatorio_final.csv`).
+
 - Escrita **atomica** (`<saida>.tmp` + `VACUUM` + `os.replace`): trocar a base
   nao exige reiniciar o bot e nunca deixa o arquivo pela metade.
 - **Idempotente**: chave `(equipe, id_origem)` + `INSERT OR IGNORE`. Se o
@@ -225,11 +229,13 @@ analista/                        agente do analista + ingestao offline
 .secrets/<agente>/telegram.env   token do bot (um por agente)
 data/agenda/                     lembretes.json, bot.log, bot.pid
 data/analista/                   analista.db (offline), graficos/ e export/
+.gitleaks.toml                   allowlist de caminho para o secret-scan
 ```
 
 **Nunca comite `.secrets/` nem `data/`**: o primeiro guarda a chave e o token,
 o segundo guarda `chat_id`, lembretes e transcricoes pessoais. Ambos ja estao no
-`.gitignore`; nao use `git add -f`.
+`.gitignore`; nao use `git add -f`. O job `secret-scan` do CI confere isso a
+cada push (`git ls-files .secrets` so pode devolver `*.example`).
 
 ## Configuracao (environment)
 
@@ -401,3 +407,38 @@ Gabarito da base atual: **117.085 linhas**, receita `1.014.928.594,05`, custo
 
 `data/agenda/lembretes.json` guarda tudo; no Docker os logs vao para
 `docker logs`, no host para `data/agenda/bot.log`.
+
+### Verificacao de segredos
+
+Nenhum segredo esta em arquivo versionado: `.secrets/` e `data/` estao no
+`.gitignore`, os `*.example` vao vazios e nenhum valor real aparece no
+historico (conferido com o gitleaks em todos os 21 commits). Tres camadas
+sustentam isso:
+
+- **push protection do GitHub** (ligado no repositorio) barra o push de um
+  segredo de provider conhecido *antes* de ele aterrissar;
+- **job `secret-scan`** (`ci.yml` para branches e PRs, `publish.yml` para a
+  main) roda o [gitleaks](https://github.com/gitleaks/gitleaks) no historico
+  completo e na arvore de trabalho, com `--redact` — o log da Actions deste
+  repositorio e publico, e sem `--redact` o proprio scan imprimiria o segredo
+  encontrado;
+- **guarda do `.secrets`** no mesmo job: `git ls-files .secrets` so pode
+  devolver `*.example`.
+
+`ci.yml` ignora a main (`branches-ignore: [main]`), por isso o `publish.yml`
+tambem chama o job — sem isso um segredo commitado direto na main passaria.
+
+Rodando na mao (o pacote `gitleaks` do Ubuntu 24.04 e 8.16 e nao entende o
+`[[allowlists]]` do `.gitleaks.toml`; use o binario do release ou a imagem):
+
+```bash
+docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
+  git --redact --log-opts="--all" -c /repo/.gitleaks.toml
+docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
+  dir --redact -c /repo/.gitleaks.toml /repo
+```
+
+O `.gitleaks.toml` so acrescenta allowlist de *caminho* (`.venv/`, `data/`,
+`.state/`, `__pycache__/`, `.mpl/` e `.secrets/*.env`); nenhuma regra de
+deteccao e desligada. `.secrets/*.env` entra na lista para o scan local nao ter
+3 achados esperados e virar ruido — quem cobre esse caso e a guarda acima.
