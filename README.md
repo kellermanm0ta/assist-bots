@@ -230,6 +230,7 @@ analista/                        agente do analista + ingestao offline
 data/agenda/                     lembretes.json, bot.log, bot.pid
 data/analista/                   analista.db (offline), graficos/ e export/
 .gitleaks.toml                   allowlist de caminho para o secret-scan
+.githooks/pre-commit             hook: barra segredo no commit (git config)
 ```
 
 **Nunca comite `.secrets/` nem `data/`**: o primeiro guarda a chave e o token,
@@ -412,33 +413,74 @@ Gabarito da base atual: **117.085 linhas**, receita `1.014.928.594,05`, custo
 
 Nenhum segredo esta em arquivo versionado: `.secrets/` e `data/` estao no
 `.gitignore`, os `*.example` vao vazios e nenhum valor real aparece no
-historico (conferido com o gitleaks em todos os 21 commits). Tres camadas
-sustentam isso:
+historico (conferido com o gitleaks em todos os 21 commits). Duas camadas
+cobrem isso, em momentos diferentes:
 
-- **push protection do GitHub** (ligado no repositorio) barra o push de um
-  segredo de provider conhecido *antes* de ele aterrissar;
+- **hook de pre-commit** (`.githooks/pre-commit`) barra o segredo que estaria
+  entrando no commit — so o que esta *staged*, antes de o commit existir;
 - **job `secret-scan`** (`ci.yml` para branches e PRs, `publish.yml` para a
-  main) roda o [gitleaks](https://github.com/gitleaks/gitleaks) no historico
-  completo e na arvore de trabalho, com `--redact` — o log da Actions deste
-  repositorio e publico, e sem `--redact` o proprio scan imprimiria o segredo
-  encontrado;
-- **guarda do `.secrets`** no mesmo job: `git ls-files .secrets` so pode
-  devolver `*.example`.
+  main) varre o **historico completo** e a arvore de trabalho depois do push,
+  com `--redact` — o log da Actions deste repositorio e publico, e sem
+  `--redact` o proprio scan imprimiria o segredo encontrado. O mesmo job
+  confere com `git ls-files .secrets` que so `*.example` esta versionado.
+
+Nao e redundancia: o hook e mais estreito e mais cedo (evita ter que rotacionar
+a chave e reescrever o historico); o CI e mais amplo e mais tarde (pega segredo
+antigo ou commit feito sem o hook). A push protection do GitHub continua
+ligada e barra segredo de provider conhecido antes do push.
 
 `ci.yml` ignora a main (`branches-ignore: [main]`), por isso o `publish.yml`
 tambem chama o job — sem isso um segredo commitado direto na main passaria.
 
-Rodando na mao (o pacote `gitleaks` do Ubuntu 24.04 e 8.16 e nao entende o
-`[[allowlists]]` do `.gitleaks.toml`; use o binario do release ou a imagem):
+#### Pre-requisito: gitleaks >= 8.25 instalado globalmente
+
+O hook e o CI precisam do [gitleaks](https://github.com/gitleaks/gitleaks). O
+pacote do Ubuntu 24.04 e **8.16** e nao entende a sintaxe `[[allowlists]]` do
+`.gitleaks.toml` (precisa de >= 8.25), entao instale o release em
+`/usr/local/bin`:
 
 ```bash
-docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
-  git --redact --log-opts="--all" -c /repo/.gitleaks.toml
-docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
-  dir --redact -c /repo/.gitleaks.toml /repo
+# 1. baixa o release e confere o sha256 oficial
+cd /tmp \
+  && curl -sSfLO https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+  && echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c - \
+  && tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks
+
+# 2. instala globalmente
+sudo install -m 0755 gitleaks /usr/local/bin/gitleaks
+rm -f gitleaks gitleaks_8.30.1_linux_x64.tar.gz
+
+# 3. se o pacote do apt estiver instalado, remova-o: /bin vem antes de
+#    /usr/local/bin em varios ambientes e o 8.16 venceria o binario novo
+sudo apt-get purge -y gitleaks
+
+gitleaks version   # 8.30.1
+```
+
+O `sha256sum -c` e o que garante que o tarball e o asset oficial: o comando so
+segue para o `install` se o hash bater.
+
+#### Habilitar o hook (uma vez por clone)
+
+```bash
+git config core.hooksPath .githooks
+```
+
+O hook varre so o que esta *staged* (`--staged` compara com o `HEAD`), entao
+rascunho local com token de teste nao te barra. Duas ressalvas honestas: num
+repositorio com **zero commits** ele nao ve nada, e `git commit --no-verify`
+pula a verificacao — nos dois casos quem cobre e o CI.
+
+#### Rodar o scan na mao
+
+```bash
+gitleaks git --redact --log-opts="--all" -c .gitleaks.toml   # historico
+gitleaks dir --redact -c .gitleaks.toml .                    # arvore de trabalho
 ```
 
 O `.gitleaks.toml` so acrescenta allowlist de *caminho* (`.venv/`, `data/`,
 `.state/`, `__pycache__/`, `.mpl/` e `.secrets/*.env`); nenhuma regra de
-deteccao e desligada. `.secrets/*.env` entra na lista para o scan local nao ter
-3 achados esperados e virar ruido — quem cobre esse caso e a guarda acima.
+deteccao e desligada. As entradas de `.venv/`, `data/` e `.secrets/*.env`
+servem ao scan local — no checkout do CI esses caminhos nem existem — e
+`.secrets/*.env` entra para o scan local nao ter 3 achados esperados e virar
+ruido; quem cobre esse caso e a guarda `git ls-files .secrets` do CI.

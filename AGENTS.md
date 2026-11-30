@@ -140,6 +140,7 @@ analista/                        analyst agent + offline ingestion
 data/<agent>/                    state: lembretes.json, bot.log, bot.pid
 data/analista/                   analista.db (offline) + graficos/ + export/ (gitignored)
 .gitleaks.toml                   path allowlists for the secret scan
+.githooks/pre-commit             hook: blocks secrets at commit time (git config)
 docker-compose.prod.yml          VPS deploy: GHCR image, no build
 .github/workflows/               ci, secret-scan, publish (GHCR), deploy (SSH), retention
 ```
@@ -288,27 +289,69 @@ O gabarito da base atual: **117.085 linhas**, receita `1.014.928.594,05`, custo
 `710.521.008,72`, periodo `2022-05-30 .. 2025-05-29`. Se a ingestao imprimir
 outro total, a base ou o parser mudou.
 
-Secret scan: `secret-scan.yml` is a reusable workflow called by `ci` (branches
-and PRs) and by `publish` (main — `ci.yml` ignores it via
-`branches-ignore: [main]`), so a secret pushed straight to `main` is still
-scanned. It runs gitleaks on the full history and on the working tree with
-`--redact` (the Actions log of this public repo is public — without it the scan
-itself would print the secret), then asserts `git ls-files .secrets` only lists
-`*.example`.
+Secret scan: two layers at different moments, on purpose — not redundancy.
+
+- **pre-commit hook** (`.githooks/pre-commit`) blocks a secret that would enter
+  the commit. It scans only what is *staged*, before the commit exists, so it is
+  narrower and earlier — it saves you from rotating the credential and
+  rewriting history.
+- **`secret-scan` job** (`secret-scan.yml`, a reusable workflow called by `ci`
+  for branches/PRs and by `publish` for `main` — `ci.yml` ignores `main` via
+  `branches-ignore: [main]`, so a secret pushed straight to `main` is still
+  scanned) runs gitleaks on the **full history** and on the working tree after
+  the push, with `--redact` (the Actions log of this public repo is public —
+  without it the scan itself would print the secret), then asserts
+  `git ls-files .secrets` only lists `*.example`. It downloads its own pinned
+  binary: the runner is ephemeral, so nothing installed on your machine reaches
+  it.
+
+GitHub push protection is also on and blocks known provider secrets before the
+push.
+
+Prerequisite: gitleaks >= 8.25 installed globally. The Ubuntu 24.04 package is
+8.16 and cannot parse `[[allowlists]]`, so install the release into
+`/usr/local/bin`:
 
 ```bash
-# o pacote gitleaks do Ubuntu 24.04 e 8.16 e nao entende `[[allowlists]]`;
-# use o binario do release ou a imagem (>= 8.25).
-docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
-  git --redact --log-opts="--all" -c /repo/.gitleaks.toml
-docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
-  dir --redact -c /repo/.gitleaks.toml /repo
+cd /tmp \
+  && curl -sSfLO https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+  && echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum -c - \
+  && tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks \
+  && sudo install -m 0755 gitleaks /usr/local/bin/gitleaks \
+  && rm -f gitleaks gitleaks_8.30.1_linux_x64.tar.gz
+
+# if the apt package is installed, drop it: /bin precedes /usr/local/bin in
+# several environments and the 8.16 binary would win
+sudo apt-get purge -y gitleaks
+
+gitleaks version   # 8.30.1
+```
+
+Enable the hook once per clone (it is a local git config, so it is not
+committed):
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook uses `--staged` (diff against `HEAD`), so a local draft with a test
+token does not block you. Two honest caveats: in a repository with **zero
+commits** it sees nothing, and `git commit --no-verify` skips it — the CI covers
+both.
+
+Manual run:
+
+```bash
+gitleaks git --redact --log-opts="--all" -c .gitleaks.toml   # history
+gitleaks dir --redact -c .gitleaks.toml .                    # working tree
 ```
 
 `.gitleaks.toml` adds *path* allowlists only (`.venv/`, `data/`, `.state/`,
 `__pycache__/`, `.mpl/`, `.secrets/*.env`); no detection rule is disabled. The
-`.secrets/*.env` entry exists so a local scan has no expected findings — the
-`git ls-files .secrets` guard is what covers that case deterministically.
+`.venv/`, `data/` and `.secrets/*.env` entries serve the local scan (those paths
+do not exist in the CI checkout); the `.secrets/*.env` entry exists so a local
+scan has no expected findings — the `git ls-files .secrets` guard in CI is what
+covers that case.
 
 ## Notes
 

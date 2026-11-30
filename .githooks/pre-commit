@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Hook de pre-commit: barra segredo que estaria entrando no commit.
+#
+# Nao instala e nao baixa nada: assume o gitleaks >= 8.25 no PATH (ver README,
+# "Verificacao de segredos"). A imagem Docker nao serve aqui -- o hook precisa
+# de um binario real no PATH.
+#
+# Varre so o que esta *staged* (`--staged` compara com o HEAD), entao rascunho
+# local com token de teste nao te barra. O historico completo e a arvore de
+# trabalho ficam por conta do job `secret-scan` do CI, que roda depois do push.
+#
+# Habilitar (uma vez por clone):
+#   git config core.hooksPath .githooks
+# Pular uma vez:
+#   git commit --no-verify
+
+if ! command -v gitleaks > /dev/null 2>&1; then
+  echo "pre-commit: gitleaks nao encontrado no PATH." >&2
+  echo "instale o gitleaks >= 8.25 (ver README, 'Verificacao de segredos')." >&2
+  echo "para pular este commit: git commit --no-verify" >&2
+  exit 1
+fi
+
+exec gitleaks git --pre-commit --redact --staged --verbose -c .gitleaks.toml
